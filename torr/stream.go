@@ -11,44 +11,52 @@ import (
 
 	"github.com/anacrolix/dms/dlna"
 	"github.com/anacrolix/missinggo/v2/httptoo"
-	"github.com/anacrolix/torrent"
-
 	mt "server/mimetype"
 	sets "server/settings"
-	"server/torr/state"
 )
 
-func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter) error {
-	if !t.GotInfo() {
-		http.NotFound(resp, req)
-		return errors.New("torrent don't get info")
+// markViewed records the file as viewed, the first time only and on the side: it
+// ends in a database transaction, and a flash fsync has no business in the path
+// of every small read.
+func (t *Torrent) markViewed(fileID int) {
+	t.muViewed.Lock()
+	if t.viewed == nil {
+		t.viewed = make(map[int]struct{})
 	}
+	_, seen := t.viewed[fileID]
+	t.viewed[fileID] = struct{}{}
+	t.muViewed.Unlock()
+	if !seen {
+		hash := t.Hash().HexString()
+		go sets.SetViewed(&sets.Viewed{Hash: hash, FileIndex: fileID})
+	}
+}
 
-	st := t.Status()
-	var stFile *state.TorrentFileStat
-	for _, fileStat := range st.FileStats {
-		if fileStat.Id == fileID {
-			stFile = fileStat
-			break
-		}
-	}
-	if stFile == nil {
-		return fmt.Errorf("file with id %v not found", fileID)
+// Stream serves a file. An error means nothing was sent: the caller, which is
+// the one to know how it got here, reports it.
+func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter) error {
+	if err := t.GotInfoContext(req.Context()); err != nil {
+		http.Error(resp, err.Error(), http.StatusServiceUnavailable)
+		return err
 	}
 
 	files := t.Files()
-	var file *torrent.File
-	for _, tfile := range files {
-		if tfile.Path() == stFile.Path {
-			file = tfile
-			break
-		}
+	if fileID < 0 || fileID >= len(files) {
+		err := fmt.Errorf("file with id %v not found", fileID)
+		http.Error(resp, err.Error(), http.StatusNotFound)
+		return err
 	}
-	if file == nil {
-		return fmt.Errorf("file with id %v not found", fileID)
-	}
+	file := files[fileID]
 
 	reader := t.NewReader(file)
+	if reader == nil {
+		err := errors.New("torrent closed")
+		http.Error(resp, err.Error(), http.StatusServiceUnavailable)
+		return err
+	}
+	defer t.CloseReader(reader)
+	// When the client goes away, so does what it was waiting for.
+	reader.SetContext(req.Context())
 
 	host, port, err := net.SplitHostPort(req.RemoteAddr)
 	if sets.BTsets.EnableDebug {
@@ -59,7 +67,7 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 		}
 	}
 
-	sets.SetViewed(&sets.Viewed{Hash: t.Hash().HexString(), FileIndex: fileID})
+	t.markViewed(fileID)
 
 	resp.Header().Set("Connection", "close")
 	etag := hex.EncodeToString([]byte(fmt.Sprintf("%s/%s", t.Hash().HexString(), file.Path())))
@@ -79,7 +87,6 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 
 	http.ServeContent(resp, req, file.Path(), time.Unix(t.Timestamp, 0), reader)
 
-	t.CloseReader(reader)
 	if sets.BTsets.EnableDebug {
 		if err != nil {
 			log.Println("Disconnect client")

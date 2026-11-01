@@ -66,28 +66,33 @@ func torrentUpload(c *gin.Context) {
 			continue
 		}
 
-		tor, err = torr.AddTorrent(spec, title, poster, data)
+		added, err := torr.AddTorrent(spec, title, poster, data)
 		if err != nil {
 			log.TLogln("error upload torrent:", err)
 			continue
 		}
+		tor = added
 
 		go func() {
-			if !tor.GotInfo() {
+			if !added.GotInfo() {
 				log.TLogln("error add torrent:", "timeout connection torrent")
 				return
 			}
 
-			if tor.Title == "" {
-				tor.Title = tor.Name()
+			if added.Title == "" {
+				added.Title = added.Name()
 			}
 
 			if save {
-				torr.SaveTorrentToDB(tor)
+				torr.SaveTorrentToDB(added)
 			}
 		}()
 
 		break
+	}
+	if tor == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no usable torrent file in the request"})
+		return
 	}
 	c.JSON(200, tor.Status())
 }

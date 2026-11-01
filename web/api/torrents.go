@@ -115,9 +115,19 @@ func addTorrent(req torrReqJS, c *gin.Context) {
 			torr.SaveTorrentToDB(tor)
 		}
 	}()
+	// The caller wants the file list. It ends when the metadata comes, when the
+	// torrent gets closed for never getting any, or when the caller gives up.
+	ctx := c.Request.Context()
 	for tor.Status().FileStats == nil {
-		// wait for file stats to be set
-		time.Sleep(100 * time.Millisecond)
+		if tor.IsClosed() {
+			c.JSON(http.StatusGatewayTimeout, gin.H{"error": "timeout getting torrent info"})
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 
 	c.JSON(200, tor.Status())

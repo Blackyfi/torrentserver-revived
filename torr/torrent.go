@@ -1,8 +1,10 @@
 package torr
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -16,21 +18,39 @@ import (
 	"server/torr/utils"
 )
 
+const (
+	// Give up on a torrent nobody can give the metadata of.
+	infoTimeout = 5 * time.Minute
+	// How long a torrent read as a set of small files stays open after a read.
+	// The reader's dwell on a page is well over the default disconnect timeout,
+	// and closing the torrent would throw away its peers and cached pieces.
+	smallFileLinger = 2 * time.Minute
+	smallFileMax    = 16 << 20
+)
+
+// ErrInfoTimeout is what a wait for metadata ends with when no peer provided it.
+var ErrInfoTimeout = errors.New("timeout getting torrent info")
+
 type Torrent struct {
 	Title  string
 	Poster string
 	Data   string
 	*torrent.TorrentSpec
 
+	// Stat is read and written through State and setState once the torrent is
+	// shared with other goroutines.
 	Stat      state.TorrentStat
+	muStat    sync.RWMutex
 	Timestamp int64
 	Size      int64
 
+	// Stays set after the torrent is dropped: closed tells whether it's still live.
 	*torrent.Torrent
 	muTorrent sync.Mutex
+	dropOnce  sync.Once
 
 	bt    *BTServer
-	cache *torrstor.Cache
+	cache atomic.Pointer[torrstor.Cache]
 
 	lastTimeSpeed       time.Time
 	DownloadSpeed       float64
@@ -44,16 +64,19 @@ type Torrent struct {
 	DurationSeconds float64
 	BitRate         string
 
-	expiredTime time.Time
+	expiredTime atomic.Int64
 
 	closed <-chan struct{}
 
 	progressTicker *time.Ticker
+
+	muViewed sync.Mutex
+	viewed   map[int]struct{}
 }
 
 func NewTorrent(spec *torrent.TorrentSpec, bt *BTServer) (*Torrent, error) {
 	// https://github.com/anacrolix/torrent/issues/747
-	if bt == nil || bt.client == nil {
+	if bt == nil || bt.Client() == nil {
 		return nil, errors.New("BT client not connected")
 	}
 	switch settings.BTsets.RetrackersMode {
@@ -69,15 +92,31 @@ func NewTorrent(spec *torrent.TorrentSpec, bt *BTServer) (*Torrent, error) {
 	if len(trackers) > 0 {
 		spec.Trackers = append(spec.Trackers, [][]string{trackers}...)
 	}
+	spec.Trackers = dedupeTrackers(spec.Trackers)
 
-	goTorrent, _, err := bt.client.AddTorrentSpec(spec)
+	// What an earlier session learned about this torrent: its metadata spares the
+	// wait for a peer to send it, its peers the wait for trackers and the DHT.
+	if len(spec.InfoBytes) == 0 {
+		spec.InfoBytes = loadInfo(spec.InfoHash)
+	}
+
+	client := bt.Client()
+	if client == nil {
+		return nil, errors.New("BT client not connected")
+	}
+	goTorrent, isNew, err := client.AddTorrentSpec(spec)
 	if err != nil {
 		return nil, err
+	}
+	if isNew {
+		if peers := loadPeers(spec.InfoHash); len(peers) > 0 {
+			goTorrent.AddPeers(peers)
+		}
 	}
 
 	bt.mu.Lock()
 	defer bt.mu.Unlock()
-	if tor, ok := bt.torrents[spec.InfoHash]; ok {
+	if tor, ok := bt.torrents[spec.InfoHash]; ok && tor.Torrent == goTorrent {
 		return tor, nil
 	}
 
@@ -97,49 +136,110 @@ func NewTorrent(spec *torrent.TorrentSpec, bt *BTServer) (*Torrent, error) {
 	return torr, nil
 }
 
+func dedupeTrackers(tiers [][]string) [][]string {
+	seen := make(map[string]struct{})
+	var ret [][]string
+	for _, tier := range tiers {
+		var kept []string
+		for _, tr := range tier {
+			if _, ok := seen[tr]; ok || tr == "" {
+				continue
+			}
+			seen[tr] = struct{}{}
+			kept = append(kept, tr)
+		}
+		if len(kept) > 0 {
+			ret = append(ret, kept)
+		}
+	}
+	return ret
+}
+
+// State is the current status of the torrent.
+func (t *Torrent) State() state.TorrentStat {
+	t.muStat.RLock()
+	defer t.muStat.RUnlock()
+	return t.Stat
+}
+
+func (t *Torrent) setState(st state.TorrentStat) {
+	t.muStat.Lock()
+	defer t.muStat.Unlock()
+	t.Stat = st
+}
+
+// WaitInfo waits for the metadata, up to the time limit.
 func (t *Torrent) WaitInfo() bool {
+	return t.waitInfo(context.Background()) == nil
+}
+
+func (t *Torrent) waitInfo(ctx context.Context) error {
 	if t.Torrent == nil {
-		return false
+		return errors.New("torrent not loaded")
 	}
 
 	// Close torrent if not info while 5 minutes
-	tm := time.NewTimer(time.Minute * 5)
+	tm := time.NewTimer(infoTimeout)
+	defer tm.Stop()
 
 	select {
 	case <-t.Torrent.GotInfo():
-		t.cache = t.bt.storage.GetCache(t.Hash())
-		t.cache.SetTorrent(t.Torrent)
-		return true
+		if t.cache.Load() == nil {
+			cache := t.bt.Storage().GetCache(t.Hash())
+			if cache == nil {
+				return errors.New("torrent closed")
+			}
+			cache.SetTorrent(t.Torrent)
+			t.cache.Store(cache)
+			saveInfo(t.Hash(), t.Torrent.Metainfo().InfoBytes)
+		}
+		return nil
 	case <-t.closed:
-		return false
+		return errors.New("torrent closed")
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-tm.C:
-		return false
+		return ErrInfoTimeout
 	}
 }
 
+// GotInfo waits for the metadata and closes the torrent if it never comes.
 func (t *Torrent) GotInfo() bool {
+	return t.GotInfoContext(context.Background()) == nil
+}
+
+// GotInfoContext is GotInfo for a request: the wait ends with the request, and
+// that leaves the torrent open since other requests may be after it.
+func (t *Torrent) GotInfoContext(ctx context.Context) error {
 	// log.TLogln("GotInfo state:", t.Stat)
-	if t.Stat == state.TorrentClosed {
-		return false
+	st := t.State()
+	if st == state.TorrentClosed {
+		return errors.New("torrent closed")
 	}
 	// assume we have info in preload state
 	// and dont override with TorrentWorking
-	if t.Stat == state.TorrentPreload {
-		return true
+	if st == state.TorrentPreload {
+		return nil
 	}
-	t.Stat = state.TorrentGettingInfo
-	if t.WaitInfo() {
-		t.Stat = state.TorrentWorking
+	if st != state.TorrentWorking {
+		t.setState(state.TorrentGettingInfo)
+	}
+	err := t.waitInfo(ctx)
+	if err == nil {
+		if t.State() != state.TorrentPreload {
+			t.setState(state.TorrentWorking)
+		}
 		t.AddExpiredTime(time.Minute * 5)
-		return true
-	} else {
-		t.Close()
-		return false
+		return nil
 	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		t.Close()
+	}
+	return err
 }
 
 func (t *Torrent) AddExpiredTime(duration time.Duration) {
-	t.expiredTime = time.Now().Add(duration)
+	t.expiredTime.Store(time.Now().Add(duration).UnixNano())
 }
 
 func (t *Torrent) watch() {
@@ -149,7 +249,7 @@ func (t *Torrent) watch() {
 	for {
 		select {
 		case <-t.progressTicker.C:
-			go t.progressEvent()
+			t.progressEvent()
 		case <-t.closed:
 			return
 		}
@@ -178,39 +278,24 @@ func (t *Torrent) progressEvent() {
 		t.BytesReadUsefulData = st.BytesRead.Int64()
 		t.BytesWrittenData = st.BytesWritten.Int64()
 
-		if t.cache != nil {
-			t.PreloadedBytes = t.cache.GetState().Filled
-		}
+		t.PreloadedBytes = t.cache.Load().Filled()
 	} else {
 		t.DownloadSpeed = 0
 		t.UploadSpeed = 0
 	}
+	t.lastTimeSpeed = time.Now()
 	t.muTorrent.Unlock()
 
-	t.lastTimeSpeed = time.Now()
 	t.updateRA()
 }
 
 func (t *Torrent) updateRA() {
-	// t.muTorrent.Lock()
-	// defer t.muTorrent.Unlock()
-	// if t.Torrent != nil && t.Torrent.Info() != nil {
-	// 	pieceLen := t.Torrent.Info().PieceLength
-	// 	adj := pieceLen * int64(t.Torrent.Stats().ActivePeers) / int64(1+t.cache.Readers())
-	// 	switch {
-	// 	case adj < pieceLen:
-	// 		adj = pieceLen
-	// 	case adj > pieceLen*4:
-	// 		adj = pieceLen * 4
-	// 	}
-	// 	go t.cache.AdjustRA(adj)
-	// }
-	adj := int64(16 << 20) // 16 MB fixed RA
-	go t.cache.AdjustRA(adj)
+	t.cache.Load().AdjustRA(torrstor.DefaultReadahead)
 }
 
 func (t *Torrent) expired() bool {
-	return t.cache.Readers() == 0 && t.expiredTime.Before(time.Now()) && (t.Stat == state.TorrentWorking || t.Stat == state.TorrentClosed)
+	st := t.State()
+	return t.cache.Load().Readers() == 0 && t.expiredTime.Load() < time.Now().UnixNano() && (st == state.TorrentWorking || st == state.TorrentClosed)
 }
 
 func (t *Torrent) Files() []*torrent.File {
@@ -222,11 +307,11 @@ func (t *Torrent) Files() []*torrent.File {
 }
 
 func (t *Torrent) Hash() metainfo.Hash {
-	if t.Torrent != nil {
-		t.Torrent.InfoHash()
-	}
 	if t.TorrentSpec != nil {
 		return t.TorrentSpec.InfoHash
+	}
+	if t.Torrent != nil {
+		return t.Torrent.InfoHash()
 	}
 	return [20]byte{}
 }
@@ -239,43 +324,65 @@ func (t *Torrent) Length() int64 {
 }
 
 func (t *Torrent) NewReader(file *torrent.File) *torrstor.Reader {
-	if t.Stat == state.TorrentClosed {
+	cache := t.cache.Load()
+	if t.State() == state.TorrentClosed || cache == nil {
 		return nil
 	}
-	reader := t.cache.NewReader(file)
-	return reader
+	return cache.NewReader(file)
 }
 
 func (t *Torrent) CloseReader(reader *torrstor.Reader) {
-	t.cache.CloseReader(reader)
-	t.AddExpiredTime(time.Second * time.Duration(settings.BTsets.TorrentDisconnectTimeout))
+	t.cache.Load().CloseReader(reader)
+	linger := time.Second * time.Duration(settings.BTsets.TorrentDisconnectTimeout)
+	if reader.FileLength() <= smallFileMax && linger < smallFileLinger {
+		linger = smallFileLinger
+	}
+	t.AddExpiredTime(linger)
 }
 
 func (t *Torrent) GetCache() *torrstor.Cache {
-	return t.cache
+	return t.cache.Load()
 }
 
 func (t *Torrent) drop() {
-	t.muTorrent.Lock()
-	defer t.muTorrent.Unlock()
-	if t.Torrent != nil {
-		t.Torrent.Drop()
-		t.Torrent = nil
+	if t.Torrent == nil {
+		return
 	}
+	t.dropOnce.Do(func() {
+		savePeers(t.Hash(), t.Torrent)
+		t.Torrent.Drop()
+	})
 }
 
 func (t *Torrent) Close() bool {
-	if t.cache != nil && t.cache.Readers() > 0 {
+	if t.cache.Load().Readers() > 0 {
 		return false
 	}
-	t.Stat = state.TorrentClosed
+	t.setState(state.TorrentClosed)
 
-	t.bt.mu.Lock()
-	delete(t.bt.torrents, t.Hash())
-	t.bt.mu.Unlock()
+	if t.bt != nil {
+		t.bt.mu.Lock()
+		if t.bt.torrents[t.Hash()] == t {
+			delete(t.bt.torrents, t.Hash())
+		}
+		t.bt.mu.Unlock()
+	}
 
 	t.drop()
 	return true
+}
+
+// IsClosed tells whether the torrent was dropped from the client.
+func (t *Torrent) IsClosed() bool {
+	if t.closed == nil {
+		return false
+	}
+	select {
+	case <-t.closed:
+		return true
+	default:
+		return false
+	}
 }
 
 func (t *Torrent) Status() *state.TorrentStatus {
@@ -284,8 +391,8 @@ func (t *Torrent) Status() *state.TorrentStatus {
 
 	st := new(state.TorrentStatus)
 
-	st.Stat = t.Stat
-	st.StatString = t.Stat.String()
+	st.Stat = t.State()
+	st.StatString = st.Stat.String()
 	st.Title = t.Title
 	st.Poster = t.Poster
 	st.Data = t.Data
@@ -344,8 +451,9 @@ func (t *Torrent) Status() *state.TorrentStatus {
 }
 
 func (t *Torrent) CacheState() *cacheSt.CacheState {
-	if t.Torrent != nil && t.cache != nil {
-		st := t.cache.GetState()
+	cache := t.cache.Load()
+	if t.Torrent != nil && cache != nil {
+		st := cache.GetState()
 		st.Torrent = t.Status()
 		return st
 	}

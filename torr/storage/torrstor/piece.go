@@ -1,19 +1,26 @@
 package torrstor
 
 import (
+	"sync/atomic"
+
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/storage"
+
 	"server/settings"
 )
 
 type Piece struct {
 	storage.PieceImpl `json:"-"`
 
-	Id   int   `json:"-"`
-	Size int64 `json:"size"`
+	Id     int   `json:"-"`
+	Length int64 `json:"-"`
 
-	Complete bool  `json:"complete"`
-	Accessed int64 `json:"accessed"`
+	Size atomic.Int64 `json:"size"`
+
+	Complete atomic.Bool `json:"complete"`
+	// Data found on disk at start, not yet checked against the piece hash.
+	unverified atomic.Bool
+	Accessed   atomic.Int64 `json:"accessed"`
 
 	mPiece *MemPiece  `json:"-"`
 	dPiece *DiskPiece `json:"-"`
@@ -21,10 +28,11 @@ type Piece struct {
 	cache *Cache `json:"-"`
 }
 
-func NewPiece(id int, cache *Cache) *Piece {
+func NewPiece(id int, length int64, cache *Cache) *Piece {
 	p := &Piece{
-		Id:    id,
-		cache: cache,
+		Id:     id,
+		Length: length,
+		cache:  cache,
 	}
 
 	if !settings.BTsets.UseDisk {
@@ -36,46 +44,78 @@ func NewPiece(id int, cache *Cache) *Piece {
 }
 
 func (p *Piece) WriteAt(b []byte, off int64) (n int, err error) {
-	if !settings.BTsets.UseDisk {
+	if p.mPiece != nil {
 		return p.mPiece.WriteAt(b, off)
-	} else {
-		return p.dPiece.WriteAt(b, off)
 	}
+	return p.dPiece.WriteAt(b, off)
 }
 
 func (p *Piece) ReadAt(b []byte, off int64) (n int, err error) {
-	if !settings.BTsets.UseDisk {
+	if p.mPiece != nil {
 		return p.mPiece.ReadAt(b, off)
-	} else {
-		return p.dPiece.ReadAt(b, off)
 	}
+	return p.dPiece.ReadAt(b, off)
 }
 
 func (p *Piece) MarkComplete() error {
-	p.Complete = true
+	p.unverified.Store(false)
+	p.Complete.Store(true)
 	return nil
 }
 
 func (p *Piece) MarkNotComplete() error {
-	p.Complete = false
+	p.unverified.Store(false)
+	p.Complete.Store(false)
 	return nil
 }
 
 func (p *Piece) Completion() storage.Completion {
+	// Ok false makes the library hash the data instead of trusting it.
 	return storage.Completion{
-		Complete: p.Complete,
-		Ok:       true,
+		Complete: p.Complete.Load(),
+		Ok:       !p.unverified.Load(),
 	}
 }
 
+// addSize accounts for n more bytes in the piece, which never counts for more
+// than its length: a chunk that failed its hash gets written twice.
+func (p *Piece) addSize(n int64) {
+	for {
+		old := p.Size.Load()
+		next := old + n
+		if next > p.Length {
+			next = p.Length
+		}
+		if p.Size.CompareAndSwap(old, next) {
+			p.cache.filled.Add(next - old)
+			return
+		}
+	}
+}
+
+func (p *Piece) clearSize() {
+	p.cache.filled.Add(-p.Size.Swap(0))
+	p.Complete.Store(false)
+	p.unverified.Store(false)
+}
+
 func (p *Piece) Release() {
-	if !settings.BTsets.UseDisk {
+	p.free(true)
+	if tor := p.cache.torrent.Load(); tor != nil && !p.cache.isClosed.Load() {
+		tor.Piece(p.Id).SetPriority(torrent.PiecePriorityNone)
+		p.cache.muPrio.Lock()
+		delete(p.cache.explicit, p.Id)
+		p.cache.muPrio.Unlock()
+		tor.Piece(p.Id).UpdateCompletion()
+	}
+}
+
+// free drops the data. Disk pieces keep their file unless removeFile is set, so
+// that a saved torrent's cache survives the torrent being closed.
+func (p *Piece) free(removeFile bool) {
+	if p.mPiece != nil {
 		p.mPiece.Release()
 	} else {
-		p.dPiece.Release()
-	}
-	if !p.cache.isClosed {
-		p.cache.torrent.Piece(p.Id).SetPriority(torrent.PiecePriorityNone)
-		p.cache.torrent.Piece(p.Id).UpdateCompletion()
+		p.dPiece.Release(removeFile)
 	}
 }

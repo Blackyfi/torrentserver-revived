@@ -18,9 +18,11 @@ func (t *Torrent) Preload(index int, size int64) {
 	if size <= 0 {
 		return
 	}
+	t.muTorrent.Lock()
 	t.PreloadSize = size
+	t.muTorrent.Unlock()
 
-	if t.Stat == state.TorrentGettingInfo {
+	if t.State() == state.TorrentGettingInfo {
 		if !t.WaitInfo() {
 			return
 		}
@@ -28,21 +30,20 @@ func (t *Torrent) Preload(index int, size int64) {
 		time.Sleep(100 * time.Millisecond)
 	}
 
-	t.muTorrent.Lock()
-	if t.Stat != state.TorrentWorking {
-		t.muTorrent.Unlock()
+	if t.State() != state.TorrentWorking {
 		return
 	}
 
-	t.Stat = state.TorrentPreload
-	t.muTorrent.Unlock()
+	t.setState(state.TorrentPreload)
 
 	defer func() {
-		if t.Stat == state.TorrentPreload {
-			t.Stat = state.TorrentWorking
+		if t.State() == state.TorrentPreload {
+			t.setState(state.TorrentWorking)
 			// Очистка по окончании прелоада
+			t.muTorrent.Lock()
 			t.BitRate = ""
 			t.DurationSeconds = 0
+			t.muTorrent.Unlock()
 		}
 	}()
 
@@ -58,15 +59,16 @@ func (t *Torrent) Preload(index int, size int64) {
 	if t.Info() != nil {
 		// Запуск лога в отдельном потоке
 		go func() {
-			for t.Stat == state.TorrentPreload {
-				stat := fmt.Sprint(file.Torrent().InfoHash().HexString(), " ", utils2.Format(float64(t.PreloadedBytes)), "/", utils2.Format(float64(t.PreloadSize)), " Speed:", utils2.Format(t.DownloadSpeed), " Peers:[", t.Torrent.Stats().ConnectedSeeders, "]", t.Torrent.Stats().ActivePeers, "/", t.Torrent.Stats().TotalPeers)
+			for t.State() == state.TorrentPreload {
+				st := t.Status()
+				stat := fmt.Sprint(st.Hash, " ", utils2.Format(float64(st.PreloadedBytes)), "/", utils2.Format(float64(st.PreloadSize)), " Speed:", utils2.Format(st.DownloadSpeed), " Peers:[", st.ConnectedSeeders, "]", st.ActivePeers, "/", st.TotalPeers)
 				log.TLogln("Preload:", stat)
 				t.AddExpiredTime(time.Second * time.Duration(settings.BTsets.TorrentDisconnectTimeout))
 				time.Sleep(time.Second)
 			}
 		}()
 
-		if t.Stat == state.TorrentClosed {
+		if t.State() == state.TorrentClosed {
 			log.TLogln("End preload: torrent closed")
 			return
 		}
@@ -96,13 +98,13 @@ func (t *Torrent) Preload(index int, size int64) {
 		readerEndEnd := file.Length()
 
 		var wg sync.WaitGroup
+		wg.Add(1)
 		go func() {
+			defer wg.Done()
 			offset := int64(0)
 			if readerEndStart > readerStartEnd {
 				// Если конечный ридер не входит в диапозон начального
-				wg.Add(1)
-				defer wg.Done()
-				if t.Stat == state.TorrentPreload {
+				if t.State() == state.TorrentPreload {
 					readerEnd := file.NewReader()
 					readerEnd.SetResponsive()
 					readerEnd.SetReadahead(0)
@@ -148,21 +150,9 @@ func (t *Torrent) Preload(index int, size int64) {
 }
 
 func (t *Torrent) findFileIndex(index int) *torrent.File {
-	st := t.Status()
-	var stFile *state.TorrentFileStat
-	for _, f := range st.FileStats {
-		if index == f.Id {
-			stFile = f
-			break
-		}
-	}
-	if stFile == nil {
+	files := t.Files()
+	if index < 0 || index >= len(files) {
 		return nil
 	}
-	for _, file := range t.Files() {
-		if file.Path() == stFile.Path {
-			return file
-		}
-	}
-	return nil
+	return files[index]
 }

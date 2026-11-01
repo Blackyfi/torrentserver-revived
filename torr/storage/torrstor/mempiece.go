@@ -3,7 +3,6 @@ package torrstor
 import (
 	"io"
 	"sync"
-	"time"
 )
 
 type MemPiece struct {
@@ -22,15 +21,13 @@ func (p *MemPiece) WriteAt(b []byte, off int64) (n int, err error) {
 	defer p.mu.Unlock()
 
 	if p.buffer == nil {
-		go p.piece.cache.cleanPieces()
-		p.buffer = make([]byte, p.piece.cache.pieceLength, p.piece.cache.pieceLength)
+		p.buffer = p.piece.cache.getBuffer(p.piece.cache.pieceLength)
+		p.piece.cache.held.Add(int64(len(p.buffer)))
+		p.piece.cache.signal()
 	}
 	n = copy(p.buffer[off:], b[:])
-	p.piece.Size += int64(n)
-	if p.piece.Size > p.piece.cache.pieceLength {
-		p.piece.Size = p.piece.cache.pieceLength
-	}
-	p.piece.Accessed = time.Now().Unix()
+	p.piece.addSize(int64(n))
+	p.piece.Accessed.Store(now())
 	return
 }
 
@@ -38,20 +35,13 @@ func (p *MemPiece) ReadAt(b []byte, off int64) (n int, err error) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	size := len(b)
-	if size+int(off) > len(p.buffer) {
-		size = len(p.buffer) - int(off)
-		if size < 0 {
-			size = 0
-		}
-	}
-	if len(p.buffer) < int(off) || len(p.buffer) < int(off)+size {
+	if off < 0 || off >= int64(len(p.buffer)) {
 		return 0, io.EOF
 	}
-	n = copy(b, p.buffer[int(off) : int(off)+size][:])
-	p.piece.Accessed = time.Now().Unix()
-	if int64(len(b))+off >= p.piece.Size {
-		go p.piece.cache.cleanPieces()
+	n = copy(b, p.buffer[off:])
+	p.piece.Accessed.Store(now())
+	if int64(len(b))+off >= p.piece.Size.Load() {
+		p.piece.cache.signal()
 	}
 	if n == 0 {
 		return 0, io.EOF
@@ -63,8 +53,9 @@ func (p *MemPiece) Release() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.buffer != nil {
+		p.piece.cache.held.Add(-int64(len(p.buffer)))
+		p.piece.cache.putBuffer(p.buffer)
 		p.buffer = nil
 	}
-	p.piece.Size = 0
-	p.piece.Complete = false
+	p.piece.clearSize()
 }
