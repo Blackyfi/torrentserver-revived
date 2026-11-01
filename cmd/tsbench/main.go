@@ -265,10 +265,10 @@ func addMagnet(magnet string, save bool) (time.Duration, map[string]interface{})
 }
 
 type readResult struct {
-	status     int
+	status      int
 	ttfb, total time.Duration
-	n          int64
-	err        error
+	n           int64
+	err         error
 }
 
 func readFile(ctx context.Context, magnet string, idx int) readResult {

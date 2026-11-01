@@ -63,7 +63,7 @@ func (t *Torrent) Preload(index int, size int64) {
 				st := t.Status()
 				stat := fmt.Sprint(st.Hash, " ", utils2.Format(float64(st.PreloadedBytes)), "/", utils2.Format(float64(st.PreloadSize)), " Speed:", utils2.Format(st.DownloadSpeed), " Peers:[", st.ConnectedSeeders, "]", st.ActivePeers, "/", st.TotalPeers)
 				log.TLogln("Preload:", stat)
-				t.AddExpiredTime(time.Second * time.Duration(settings.BTsets.TorrentDisconnectTimeout))
+				t.AddExpiredTime(time.Second * time.Duration(settings.Current().TorrentDisconnectTimeout))
 				time.Sleep(time.Second)
 			}
 		}()

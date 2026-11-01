@@ -185,7 +185,7 @@ func (r *Reader) getPieceNum(offset int64) int {
 }
 
 func (r *Reader) getOffsetRange(readers int) (int64, int64) {
-	prc := int64(settings.BTsets.ReaderReadAHead)
+	prc := int64(settings.Current().ReaderReadAHead)
 	if readers <= 0 {
 		readers = 1
 	}

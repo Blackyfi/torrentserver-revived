@@ -21,10 +21,13 @@ type tsFiles struct {
 func AddTorrentDB(torr *Torrent) {
 	t := new(settings.TorrentDB)
 	t.TorrentSpec = torr.TorrentSpec
+	// Status takes the lock itself, so get this ahead of it.
+	fileStats := torr.Status().FileStats
+	torr.muTorrent.Lock()
 	t.Title = torr.Title
 	if torr.Data == "" {
 		files := new(tsFiles)
-		files.TorrServer.Files = torr.Status().FileStats
+		files.TorrServer.Files = fileStats
 		buf, _ := json.Marshal(files)
 		t.Data = string(buf)
 		torr.Data = t.Data
@@ -35,6 +38,7 @@ func AddTorrentDB(torr *Torrent) {
 		t.Poster = torr.Poster
 	}
 	t.Size = torr.Size
+	torr.muTorrent.Unlock()
 	if t.Size == 0 && torr.Torrent != nil {
 		t.Size = torr.Torrent.Length()
 	}

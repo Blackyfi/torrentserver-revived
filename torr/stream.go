@@ -59,7 +59,7 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 	reader.SetContext(req.Context())
 
 	host, port, err := net.SplitHostPort(req.RemoteAddr)
-	if sets.BTsets.EnableDebug {
+	if sets.Current().EnableDebug {
 		if err != nil {
 			log.Println("Connect client")
 		} else {
@@ -87,7 +87,7 @@ func (t *Torrent) Stream(fileID int, req *http.Request, resp http.ResponseWriter
 
 	http.ServeContent(resp, req, file.Path(), time.Unix(t.Timestamp, 0), reader)
 
-	if sets.BTsets.EnableDebug {
+	if sets.Current().EnableDebug {
 		if err != nil {
 			log.Println("Disconnect client")
 		} else {
