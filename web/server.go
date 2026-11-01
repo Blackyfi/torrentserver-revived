@@ -3,7 +3,6 @@ package web
 import (
 	"net"
 	"net/http"
-	"os"
 	"sort"
 
 	"github.com/gin-contrib/cors"
@@ -44,8 +43,9 @@ func Start() {
 	}
 	err := BTS.Connect()
 	if err != nil {
-		log.TLogln("BTS.Connect() error!", err) // waitChan <- err
-		os.Exit(1)                              // return
+		// In the app's process, so no exiting. The API stays up and reports the
+		// client as not connected.
+		log.TLogln("BTS.Connect() error!", err)
 	}
 
 	gin.SetMode(gin.ReleaseMode)
@@ -74,9 +74,12 @@ func Start() {
 		Handler: route,
 	}
 
+	srv := httpServer
 	go func() {
 		log.TLogln("Start http server at port", settings.Port)
-		httpServer.ListenAndServe()
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.TLogln("http server error:", err)
+		}
 		//waitChan <- route.Run(" :" + settings.Port)
 	}()
 }

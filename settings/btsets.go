@@ -2,10 +2,6 @@ package settings
 
 import (
 	"encoding/json"
-	"io"
-	"io/fs"
-	"path/filepath"
-	"strings"
 
 	"server/log"
 )
@@ -83,23 +79,6 @@ func SetBTSets(sets *BTSets) {
 
 	if sets.TorrentsSavePath == "" {
 		sets.UseDisk = false
-	} else if sets.UseDisk {
-		BTsets = sets
-
-		go filepath.WalkDir(sets.TorrentsSavePath, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() && strings.ToLower(d.Name()) == ".tsc" {
-				BTsets.TorrentsSavePath = path
-				log.TLogln("Find directory \"" + BTsets.TorrentsSavePath + "\", use as cache dir")
-				return io.EOF
-			}
-			if d.IsDir() && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		})
 	}
 
 	BTsets = sets
@@ -110,6 +89,9 @@ func SetBTSets(sets *BTSets) {
 	}
 	tdb.Set("Settings", "BitTorr", buf)
 }
+
+// Revision of what's stored under Settings/BitTorr, see loadBTSets.
+const btSetsRevision = "2"
 
 func SetDefaultConfig() {
 	sets := new(BTSets)
@@ -127,6 +109,7 @@ func SetDefaultConfig() {
 			return
 		}
 		tdb.Set("Settings", "BitTorr", buf)
+		tdb.Set("Settings", "BitTorrRevision", []byte(btSetsRevision))
 	}
 }
 
@@ -138,10 +121,34 @@ func loadBTSets() {
 			if BTsets.ReaderReadAHead < 5 {
 				BTsets.ReaderReadAHead = 5
 			}
+			fixPartialSets()
 			return
 		}
 		log.TLogln("Error unmarshal btsets", err)
 	}
 
 	SetDefaultConfig()
+}
+
+// Clients that sent a partial /settings used to reset all the other fields to
+// zero, and that got stored: no default trackers and a reader window of 5% ahead
+// instead of 95%. The app has no way to set either, so these values only come
+// from there. Put the defaults back, once.
+func fixPartialSets() {
+	if ReadOnly || string(tdb.Get("Settings", "BitTorrRevision")) == btSetsRevision {
+		return
+	}
+	if BTsets.RetrackersMode == 0 {
+		BTsets.RetrackersMode = 1
+	}
+	if BTsets.ReaderReadAHead == 5 {
+		BTsets.ReaderReadAHead = 95
+	}
+	buf, err := json.Marshal(BTsets)
+	if err != nil {
+		log.TLogln("Error marshal btsets", err)
+		return
+	}
+	tdb.Set("Settings", "BitTorr", buf)
+	tdb.Set("Settings", "BitTorrRevision", []byte(btSetsRevision))
 }
