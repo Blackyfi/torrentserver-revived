@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"sync"
+	"time"
 
 	"github.com/anacrolix/publicip"
 	"github.com/anacrolix/torrent"
@@ -16,6 +17,8 @@ import (
 	"server/torr/utils"
 	"server/version"
 )
+
+const publicIPTimeout = 1500 * time.Millisecond
 
 type BTServer struct {
 	config *torrent.ClientConfig
@@ -56,32 +59,63 @@ func NewBTS() *BTServer {
 }
 
 func (bt *BTServer) Connect() error {
+	// Finding out the public address takes the network, and the client is usable
+	// without it. Don't let it hold up the torrent that's waiting.
+	ctx, cancel := context.WithTimeout(context.Background(), publicIPTimeout)
+	defer cancel()
+	bt.configure(ctx)
+	client, err := torrent.NewClient(bt.config)
+
 	bt.mu.Lock()
-	defer bt.mu.Unlock()
-	var err error
-	bt.configure(context.TODO())
-	bt.client, err = torrent.NewClient(bt.config)
+	bt.client = client
 	bt.torrents = make(map[metainfo.Hash]*Torrent)
+	bt.mu.Unlock()
+
 	InitApiHelper(bt)
+	if err != nil {
+		bt.mu.Lock()
+		bt.client = nil
+		bt.mu.Unlock()
+	}
 	return err
 }
 
 func (bt *BTServer) Disconnect() {
 	bt.mu.Lock()
-	defer bt.mu.Unlock()
-	if bt.client != nil {
-		bt.client.Close()
-		bt.client = nil
+	client := bt.client
+	bt.client = nil
+	bt.mu.Unlock()
+	if client != nil {
+		saveDhtNodes(client)
+		client.Close()
 		utils.FreeOSMemGC()
 	}
+}
+
+// Client is the BitTorrent client, nil while disconnected.
+func (bt *BTServer) Client() *torrent.Client {
+	bt.mu.Lock()
+	defer bt.mu.Unlock()
+	return bt.client
+}
+
+// Storage is the piece storage of the current client.
+func (bt *BTServer) Storage() *torrstor.Storage {
+	bt.mu.Lock()
+	defer bt.mu.Unlock()
+	return bt.storage
 }
 
 func (bt *BTServer) configure(ctx context.Context) {
 	blocklist, _ := utils.ReadBlockedIP()
 	bt.config = torrent.NewDefaultClientConfig()
 
+	bt.mu.Lock()
 	bt.storage = torrstor.NewStorage(settings.BTsets.CacheSize)
 	bt.config.DefaultStorage = bt.storage
+	bt.mu.Unlock()
+
+	limitMemory()
 
 	userAgent := "qBittorrent/4.3.9"
 	peerID := "-qB4390-"
@@ -107,7 +141,12 @@ func (bt *BTServer) configure(ctx context.Context) {
 	bt.config.HTTPUserAgent = userAgent
 	bt.config.ExtendedHandshakeClientVersion = cliVers
 	bt.config.EstablishedConnsPerTorrent = settings.BTsets.ConnectionsLimit
-	bt.config.TotalHalfOpenConns = 500
+	// Phone radios: don't hammer the swarm with dials nor keep a large peer list.
+	// Half-open slots stay per torrent as they were, which is what the first peer
+	// depends on, so this only caps several torrents opening at once.
+	bt.config.TotalHalfOpenConns = 100
+	bt.config.TorrentPeersHighWater = 200
+	bt.config.DhtStartingNodes = dhtStartingNodes
 	// Encryption/Obfuscation
 	bt.config.EncryptionPolicy = torrent.EncryptionPolicy{
 		ForceEncryption: settings.BTsets.ForceEncrypt,
@@ -186,6 +225,8 @@ func (bt *BTServer) configure(ctx context.Context) {
 }
 
 func (bt *BTServer) GetTorrent(hash torrent.InfoHash) *Torrent {
+	bt.mu.Lock()
+	defer bt.mu.Unlock()
 	if torr, ok := bt.torrents[hash]; ok {
 		return torr
 	}
@@ -193,6 +234,8 @@ func (bt *BTServer) GetTorrent(hash torrent.InfoHash) *Torrent {
 }
 
 func (bt *BTServer) ListTorrents() map[metainfo.Hash]*Torrent {
+	bt.mu.Lock()
+	defer bt.mu.Unlock()
 	list := make(map[metainfo.Hash]*Torrent)
 	for k, v := range bt.torrents {
 		list[k] = v
@@ -201,7 +244,7 @@ func (bt *BTServer) ListTorrents() map[metainfo.Hash]*Torrent {
 }
 
 func (bt *BTServer) RemoveTorrent(hash torrent.InfoHash) bool {
-	if torr, ok := bt.torrents[hash]; ok {
+	if torr := bt.GetTorrent(hash); torr != nil {
 		return torr.Close()
 	}
 	return false

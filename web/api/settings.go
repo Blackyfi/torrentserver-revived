@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -13,7 +14,7 @@ import (
 // Action: get, set, def
 type setsReqJS struct {
 	requestI
-	Sets *sets.BTSets `json:"sets,omitempty"`
+	Sets json.RawMessage `json:"sets,omitempty"`
 }
 
 // settings godoc
@@ -41,7 +42,15 @@ func settings(c *gin.Context) {
 		c.JSON(200, sets.BTsets)
 		return
 	} else if req.Action == "set" {
-		torr.SetSettings(req.Sets)
+		// A client only sends the fields it cares about. Decoding on top of the
+		// current values keeps the rest, where a blank struct would reset them to
+		// zero (no default trackers, a 5% reader window...).
+		merged := *sets.BTsets
+		if err := json.Unmarshal(req.Sets, &merged); err != nil {
+			c.AbortWithError(http.StatusBadRequest, err)
+			return
+		}
+		torr.SetSettings(&merged)
 		c.Status(200)
 		return
 	} else if req.Action == "def" {

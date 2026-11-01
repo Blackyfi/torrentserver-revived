@@ -54,7 +54,7 @@ func play(c *gin.Context) {
 		return
 	}
 
-	if tor.Stat == state.TorrentInDB {
+	if tor.State() == state.TorrentInDB {
 		tor, err = torr.AddTorrent(spec, tor.Title, tor.Poster, tor.Data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
@@ -62,15 +62,15 @@ func play(c *gin.Context) {
 		}
 	}
 
-	if !tor.GotInfo() {
-		c.AbortWithError(http.StatusInternalServerError, errors.New("timeout connection torrent"))
+	if err := tor.GotInfoContext(c.Request.Context()); err != nil {
+		c.AbortWithError(http.StatusInternalServerError, err)
 		return
 	}
 
 	// find file
 	index := -1
 	if len(tor.Files()) == 1 {
-		index = 1
+		index = 0
 	} else {
 		ind, err := strconv.Atoi(indexStr)
 		if err == nil {

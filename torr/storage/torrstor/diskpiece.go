@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"time"
 
 	"server/log"
 	"server/settings"
@@ -24,9 +23,17 @@ func NewDiskPiece(p *Piece) *DiskPiece {
 	name := filepath.Join(settings.BTsets.TorrentsSavePath, p.cache.hash.HexString(), strconv.Itoa(p.Id))
 	ff, err := os.Stat(name)
 	if err == nil {
-		p.Size = ff.Size()
-		p.Complete = ff.Size() == p.cache.pieceLength
-		p.Accessed = ff.ModTime().Unix()
+		// The file reaches its full length as soon as the last chunk of the piece
+		// is written, whichever order the chunks came in, so its size proves
+		// nothing about the rest being there. Have the library hash it first.
+		size := ff.Size()
+		if size > p.Length {
+			size = p.Length
+		}
+		p.addSize(size)
+		p.cache.held.Add(size)
+		p.unverified.Store(size == p.Length)
+		p.Accessed.Store(ff.ModTime().Unix())
 	}
 	return &DiskPiece{piece: p, name: name}
 }
@@ -35,25 +42,37 @@ func (p *DiskPiece) WriteAt(b []byte, off int64) (n int, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// The library panics on a storage write error, which would take the whole
+	// app down over a full disk. Report the chunk as written: its piece then
+	// fails the hash check and gets downloaded again once there's room, and the
+	// reader waits instead of seeing wrong data.
 	ff, err := os.OpenFile(p.name, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		log.TLogln("Error open file:", err)
-		return 0, err
+		p.piece.cache.signal()
+		return len(b), nil
 	}
 	defer ff.Close()
 	n, err = ff.WriteAt(b, off)
-
-	p.piece.Size += int64(n)
-	if p.piece.Size > p.piece.cache.pieceLength {
-		p.piece.Size = p.piece.cache.pieceLength
+	if err != nil {
+		log.TLogln("Error write file:", err)
+		p.piece.cache.signal()
+		return len(b), nil
 	}
-	p.piece.Accessed = time.Now().Unix()
-	return
+
+	before := p.piece.Size.Load()
+	p.piece.addSize(int64(n))
+	p.piece.cache.held.Add(p.piece.Size.Load() - before)
+	p.piece.Accessed.Store(now())
+	if before == 0 {
+		p.piece.cache.signal()
+	}
+	return n, nil
 }
 
 func (p *DiskPiece) ReadAt(b []byte, off int64) (n int, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	p.mu.RLock()
+	defer p.mu.RUnlock()
 
 	ff, err := os.OpenFile(p.name, os.O_RDONLY, 0o666)
 	if os.IsNotExist(err) {
@@ -66,20 +85,31 @@ func (p *DiskPiece) ReadAt(b []byte, off int64) (n int, err error) {
 	defer ff.Close()
 
 	n, err = ff.ReadAt(b, off)
+	if err != nil && err != io.EOF {
+		log.TLogln("Error read file:", err)
+		return n, err
+	}
 
-	p.piece.Accessed = time.Now().Unix()
-	if int64(len(b))+off >= p.piece.Size {
-		go p.piece.cache.cleanPieces()
+	p.piece.Accessed.Store(now())
+	if int64(len(b))+off >= p.piece.Size.Load() {
+		p.piece.cache.signal()
+	}
+	if n == 0 {
+		return 0, io.EOF
 	}
 	return n, nil
 }
 
-func (p *DiskPiece) Release() {
+// Release forgets the data. Without removeFile the file stays where it is, for
+// the next time the torrent opens.
+func (p *DiskPiece) Release(removeFile bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.piece.Size = 0
-	p.piece.Complete = false
+	p.piece.cache.held.Add(-p.piece.Size.Load())
+	p.piece.clearSize()
 
-	os.Remove(p.name)
+	if removeFile {
+		os.Remove(p.name)
+	}
 }

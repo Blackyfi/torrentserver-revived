@@ -12,6 +12,7 @@ import (
 
 	"server/log"
 	sets "server/settings"
+	"server/torr/state"
 )
 
 var bts *BTServer
@@ -157,6 +158,7 @@ func RemTorrent(hashHex string) {
 		}
 	}
 	RemTorrentDB(hash)
+	removeMeta(hash)
 }
 
 func ListTorrent() []*Torrent {
@@ -194,7 +196,14 @@ func SetSettings(set *sets.BTSets) {
 	if sets.ReadOnly {
 		return
 	}
+	before := sets.BTsets.String()
 	sets.SetBTSets(set)
+	// The app pushes its settings every time it starts the server. Restarting the
+	// client over nothing would cost the torrents that just opened, the DHT table
+	// that just got built, and a couple of seconds of everyone's time.
+	if sets.BTsets.String() == before {
+		return
+	}
 	log.TLogln("drop all torrents")
 	dropAllTorrent()
 	time.Sleep(time.Second * 1)
@@ -223,7 +232,8 @@ func SetDefSettings() {
 }
 
 func dropAllTorrent() {
-	for _, torr := range bts.torrents {
+	for _, torr := range bts.ListTorrents() {
+		torr.setState(state.TorrentClosed)
 		torr.drop()
 		<-torr.closed
 	}
@@ -236,7 +246,9 @@ func Shutdown() {
 }
 
 func WriteStatus(w io.Writer) {
-	bts.client.WriteStatus(w)
+	if client := bts.Client(); client != nil {
+		client.WriteStatus(w)
+	}
 }
 
 func Preload(torr *Torrent, index int) {

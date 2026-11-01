@@ -95,7 +95,7 @@ func stream(c *gin.Context) {
 		poster = tor.Poster
 		data = tor.Data
 	}
-	if tor == nil || tor.Stat == state.TorrentInDB {
+	if tor == nil || tor.State() == state.TorrentInDB {
 		tor, err = torr.AddTorrent(spec, title, poster, data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
@@ -103,8 +103,8 @@ func stream(c *gin.Context) {
 		}
 	}
 
-	if !tor.GotInfo() {
-		c.AbortWithError(http.StatusInternalServerError, errors.New("timeout connection torrent"))
+	if err := tor.GotInfoContext(c.Request.Context()); err != nil {
+		c.AbortWithError(http.StatusInternalServerError, err)
 		return
 	}
 
@@ -194,7 +194,7 @@ func streamNoAuth(c *gin.Context) {
 	poster = tor.Poster
 	data = tor.Data
 
-	if tor.Stat == state.TorrentInDB {
+	if tor.State() == state.TorrentInDB {
 		tor, err = torr.AddTorrent(spec, title, poster, data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
@@ -202,8 +202,8 @@ func streamNoAuth(c *gin.Context) {
 		}
 	}
 
-	if !tor.GotInfo() {
-		c.AbortWithError(http.StatusInternalServerError, errors.New("timeout connection torrent"))
+	if err := tor.GotInfoContext(c.Request.Context()); err != nil {
+		c.AbortWithError(http.StatusInternalServerError, err)
 		return
 	}
 
