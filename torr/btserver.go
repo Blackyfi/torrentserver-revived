@@ -111,7 +111,7 @@ func (bt *BTServer) configure(ctx context.Context) {
 	bt.config = torrent.NewDefaultClientConfig()
 
 	bt.mu.Lock()
-	bt.storage = torrstor.NewStorage(settings.BTsets.CacheSize)
+	bt.storage = torrstor.NewStorage(settings.Current().CacheSize)
 	bt.config.DefaultStorage = bt.storage
 	bt.mu.Unlock()
 
@@ -123,24 +123,24 @@ func (bt *BTServer) configure(ctx context.Context) {
 	cliVers := userAgent
 
 	//	bt.config.AlwaysWantConns = true
-	bt.config.Debug = settings.BTsets.EnableDebug
-	bt.config.DisableIPv6 = !settings.BTsets.EnableIPv6
-	bt.config.DisableTCP = settings.BTsets.DisableTCP
-	bt.config.DisableUTP = settings.BTsets.DisableUTP
+	bt.config.Debug = settings.Current().EnableDebug
+	bt.config.DisableIPv6 = !settings.Current().EnableIPv6
+	bt.config.DisableTCP = settings.Current().DisableTCP
+	bt.config.DisableUTP = settings.Current().DisableUTP
 	//	https://github.com/anacrolix/torrent/issues/703
 	//  bt.config.DisableWebtorrent = true // TODO: check memory usage
 	//  bt.config.DisableWebseeds = false
-	bt.config.NoDefaultPortForwarding = settings.BTsets.DisableUPNP
-	bt.config.NoDHT = settings.BTsets.DisableDHT
-	bt.config.DisablePEX = settings.BTsets.DisablePEX
-	bt.config.NoUpload = settings.BTsets.DisableUpload
+	bt.config.NoDefaultPortForwarding = settings.Current().DisableUPNP
+	bt.config.NoDHT = settings.Current().DisableDHT
+	bt.config.DisablePEX = settings.Current().DisablePEX
+	bt.config.NoUpload = settings.Current().DisableUpload
 	bt.config.IPBlocklist = blocklist
 	bt.config.Bep20 = peerID
 	bt.config.PeerID = utils.PeerIDRandom(peerID)
 	bt.config.UpnpID = upnpID
 	bt.config.HTTPUserAgent = userAgent
 	bt.config.ExtendedHandshakeClientVersion = cliVers
-	bt.config.EstablishedConnsPerTorrent = settings.BTsets.ConnectionsLimit
+	bt.config.EstablishedConnsPerTorrent = settings.Current().ConnectionsLimit
 	// Phone radios: don't hammer the swarm with dials nor keep a large peer list.
 	// Half-open slots stay per torrent as they were, which is what the first peer
 	// depends on, so this only caps several torrents opening at once.
@@ -149,25 +149,25 @@ func (bt *BTServer) configure(ctx context.Context) {
 	bt.config.DhtStartingNodes = dhtStartingNodes
 	// Encryption/Obfuscation
 	bt.config.EncryptionPolicy = torrent.EncryptionPolicy{
-		ForceEncryption: settings.BTsets.ForceEncrypt,
+		ForceEncryption: settings.Current().ForceEncrypt,
 	}
 	//	bt.config.HeaderObfuscationPolicy = torrent.HeaderObfuscationPolicy{
-	//		RequirePreferred: settings.BTsets.ForceEncrypt,
+	//		RequirePreferred: settings.Current().ForceEncrypt,
 	//		Preferred:        true,
 	//	}
-	if settings.BTsets.DownloadRateLimit > 0 {
-		bt.config.DownloadRateLimiter = utils.Limit(settings.BTsets.DownloadRateLimit * 1024)
+	if settings.Current().DownloadRateLimit > 0 {
+		bt.config.DownloadRateLimiter = utils.Limit(settings.Current().DownloadRateLimit * 1024)
 	}
-	if settings.BTsets.UploadRateLimit > 0 {
-		bt.config.UploadRateLimiter = utils.Limit(settings.BTsets.UploadRateLimit * 1024)
+	if settings.Current().UploadRateLimit > 0 {
+		bt.config.UploadRateLimiter = utils.Limit(settings.Current().UploadRateLimit * 1024)
 	}
 	if settings.TorAddr != "" {
 		log.Println("Set listen addr", settings.TorAddr)
 		bt.config.SetListenAddr(settings.TorAddr)
 	} else {
-		if settings.BTsets.PeersListenPort > 0 {
-			log.Println("Set listen port", settings.BTsets.PeersListenPort)
-			bt.config.ListenPort = settings.BTsets.PeersListenPort
+		if settings.Current().PeersListenPort > 0 {
+			log.Println("Set listen port", settings.Current().PeersListenPort)
+			bt.config.ListenPort = settings.Current().PeersListenPort
 		} else {
 			// lport := 32000
 			// for {
@@ -187,7 +187,7 @@ func (bt *BTServer) configure(ctx context.Context) {
 		}
 	}
 
-	log.Println("Client config:", settings.BTsets)
+	log.Println("Client config:", settings.Current())
 
 	var err error
 
@@ -213,7 +213,7 @@ func (bt *BTServer) configure(ctx context.Context) {
 			bt.config.PublicIp6 = ip6
 		}
 	}
-	if bt.config.PublicIp6 == nil && settings.BTsets.EnableIPv6 {
+	if bt.config.PublicIp6 == nil && settings.Current().EnableIPv6 {
 		bt.config.PublicIp6, err = publicip.Get6(ctx)
 		if err != nil {
 			log.Printf("error getting public ipv6 address: %v", err)

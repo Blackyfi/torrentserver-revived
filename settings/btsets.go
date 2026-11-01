@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"sync/atomic"
 
 	"server/log"
 )
@@ -46,7 +47,14 @@ func (v *BTSets) String() string {
 	return string(buf)
 }
 
-var BTsets *BTSets
+// current never changes once published: a change stores a new value. Pieces of
+// the engine read it from their own goroutines, while the API replaces it.
+var current atomic.Pointer[BTSets]
+
+// Current is what the engine runs with. Don't modify what it returns.
+func Current() *BTSets {
+	return current.Load()
+}
 
 func SetBTSets(sets *BTSets) {
 	if ReadOnly {
@@ -81,12 +89,17 @@ func SetBTSets(sets *BTSets) {
 		sets.UseDisk = false
 	}
 
-	BTsets = sets
-	buf, err := json.Marshal(BTsets)
+	buf, err := json.Marshal(sets)
 	if err != nil {
 		log.TLogln("Error marshal btsets", err)
 		return
 	}
+	// An unchanged value is what the app sends at every start, and it isn't worth
+	// a flash write.
+	if cur := Current(); cur != nil && cur.String() == string(buf) {
+		return
+	}
+	current.Store(sets)
 	tdb.Set("Settings", "BitTorr", buf)
 }
 
@@ -101,9 +114,9 @@ func SetDefaultConfig() {
 	sets.RetrackersMode = 1
 	sets.TorrentDisconnectTimeout = 30
 	sets.ReaderReadAHead = 95 // 95%
-	BTsets = sets
+	current.Store(sets)
 	if !ReadOnly {
-		buf, err := json.Marshal(BTsets)
+		buf, err := json.Marshal(sets)
 		if err != nil {
 			log.TLogln("Error marshal btsets", err)
 			return
@@ -116,12 +129,14 @@ func SetDefaultConfig() {
 func loadBTSets() {
 	buf := tdb.Get("Settings", "BitTorr")
 	if len(buf) > 0 {
-		err := json.Unmarshal(buf, &BTsets)
+		sets := new(BTSets)
+		err := json.Unmarshal(buf, sets)
 		if err == nil {
-			if BTsets.ReaderReadAHead < 5 {
-				BTsets.ReaderReadAHead = 5
+			if sets.ReaderReadAHead < 5 {
+				sets.ReaderReadAHead = 5
 			}
-			fixPartialSets()
+			fixPartialSets(sets)
+			current.Store(sets)
 			return
 		}
 		log.TLogln("Error unmarshal btsets", err)
@@ -134,17 +149,17 @@ func loadBTSets() {
 // zero, and that got stored: no default trackers and a reader window of 5% ahead
 // instead of 95%. The app has no way to set either, so these values only come
 // from there. Put the defaults back, once.
-func fixPartialSets() {
+func fixPartialSets(sets *BTSets) {
 	if ReadOnly || string(tdb.Get("Settings", "BitTorrRevision")) == btSetsRevision {
 		return
 	}
-	if BTsets.RetrackersMode == 0 {
-		BTsets.RetrackersMode = 1
+	if sets.RetrackersMode == 0 {
+		sets.RetrackersMode = 1
 	}
-	if BTsets.ReaderReadAHead == 5 {
-		BTsets.ReaderReadAHead = 95
+	if sets.ReaderReadAHead == 5 {
+		sets.ReaderReadAHead = 95
 	}
-	buf, err := json.Marshal(BTsets)
+	buf, err := json.Marshal(sets)
 	if err != nil {
 		log.TLogln("Error marshal btsets", err)
 		return

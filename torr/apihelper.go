@@ -47,6 +47,8 @@ func AddTorrent(spec *torrent.TorrentSpec, title, poster string, data string) (*
 
 	torDB := GetTorrentDB(spec.InfoHash)
 
+	torr.muTorrent.Lock()
+	defer torr.muTorrent.Unlock()
 	if torr.Title == "" {
 		torr.Title = title
 		if title == "" && torDB != nil {
@@ -121,9 +123,11 @@ func SetTorrent(hashHex, title, poster, data string) *Torrent {
 		if title == "" && torr.Torrent != nil && torr.Torrent.Info() != nil {
 			title = torr.Info().Name
 		}
+		torr.muTorrent.Lock()
 		torr.Title = title
 		torr.Poster = poster
 		torr.Data = data
+		torr.muTorrent.Unlock()
 	}
 
 	if torrDb != nil {
@@ -145,8 +149,8 @@ func RemTorrent(hashHex string) {
 	}
 	hash := metainfo.NewHashFromHex(hashHex)
 	if bts.RemoveTorrent(hash) {
-		if sets.BTsets.UseDisk && hashHex != "" && hashHex != "/" {
-			name := filepath.Join(sets.BTsets.TorrentsSavePath, hashHex)
+		if sets.Current().UseDisk && hashHex != "" && hashHex != "/" {
+			name := filepath.Join(sets.Current().TorrentsSavePath, hashHex)
 			ff, _ := os.ReadDir(name)
 			for _, f := range ff {
 				os.Remove(filepath.Join(name, f.Name()))
@@ -196,12 +200,12 @@ func SetSettings(set *sets.BTSets) {
 	if sets.ReadOnly {
 		return
 	}
-	before := sets.BTsets.String()
+	before := sets.Current()
 	sets.SetBTSets(set)
 	// The app pushes its settings every time it starts the server. Restarting the
 	// client over nothing would cost the torrents that just opened, the DHT table
 	// that just got built, and a couple of seconds of everyone's time.
-	if sets.BTsets.String() == before {
+	if sets.Current() == before {
 		return
 	}
 	log.TLogln("drop all torrents")
@@ -252,14 +256,14 @@ func WriteStatus(w io.Writer) {
 }
 
 func Preload(torr *Torrent, index int) {
-	cache := float32(sets.BTsets.CacheSize)
-	preload := float32(sets.BTsets.PreloadCache)
+	cache := float32(sets.Current().CacheSize)
+	preload := float32(sets.Current().PreloadCache)
 	size := int64((cache / 100.0) * preload)
 	if size <= 0 {
 		return
 	}
-	if size > sets.BTsets.CacheSize {
-		size = sets.BTsets.CacheSize
+	if size > sets.Current().CacheSize {
+		size = sets.Current().CacheSize
 	}
 	torr.Preload(index, size)
 }

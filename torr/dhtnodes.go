@@ -77,8 +77,8 @@ func saveDhtNodes(client *torrent.Client) {
 // a soft limit: it doesn't refuse memory, the cache has its own bound.
 func limitMemory() {
 	limit := int64(96 << 20)
-	if !settings.BTsets.UseDisk {
-		limit += settings.BTsets.CacheSize
+	if !settings.Current().UseDisk {
+		limit += settings.Current().CacheSize
 	}
 	debug.SetMemoryLimit(limit)
 	log.TLogln("Memory limit:", limit>>20, "MiB")

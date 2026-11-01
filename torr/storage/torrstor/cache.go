@@ -62,7 +62,7 @@ type Cache struct {
 
 	muPrio   sync.Mutex
 	explicit map[int]piecePrio // priorities this cache has set
-	prefetch Range                         // piece window ahead of the last small file
+	prefetch Range             // piece window ahead of the last small file
 }
 
 func NewCache(capacity int64, storage *Storage) *Cache {
@@ -89,8 +89,8 @@ func (c *Cache) Init(info *metainfo.Info, hash metainfo.Hash) {
 	c.pieceCount = info.NumPieces()
 	c.hash = hash
 
-	if settings.BTsets.UseDisk {
-		name := filepath.Join(settings.BTsets.TorrentsSavePath, hash.HexString())
+	if settings.Current().UseDisk {
+		name := filepath.Join(settings.Current().TorrentsSavePath, hash.HexString())
 		err := os.MkdirAll(name, 0o777)
 		if err != nil {
 			log.TLogln("Error create dir:", err)
@@ -125,12 +125,12 @@ func (c *Cache) Close() error {
 
 	c.storage.forget(c.hash, c)
 
-	removeFiles := settings.BTsets.RemoveCacheOnDrop
+	removeFiles := settings.Current().RemoveCacheOnDrop
 	for _, p := range c.pieces {
 		p.free(removeFiles)
 	}
 	if removeFiles {
-		name := filepath.Join(settings.BTsets.TorrentsSavePath, c.hash.HexString())
+		name := filepath.Join(settings.Current().TorrentsSavePath, c.hash.HexString())
 		if name != "" && name != "/" {
 			os.Remove(name)
 		}
@@ -167,7 +167,7 @@ func (c *Cache) AdjustRA(readahead int64) {
 	if c == nil {
 		return
 	}
-	if settings.BTsets.CacheSize == 0 {
+	if settings.Current().CacheSize == 0 {
 		c.capacity.Store(readahead * 3)
 	}
 	readers := c.readerList()
@@ -407,7 +407,7 @@ func (c *Cache) updatePriorities(tor *torrent.Torrent, ranges []Range) {
 		}
 		readerRAHPos := r.getReaderRAHPiece()
 		end := r.piecesRange(inUse).End
-		count := settings.BTsets.ConnectionsLimit / len(readers) // max concurrent loading blocks
+		count := settings.Current().ConnectionsLimit / len(readers) // max concurrent loading blocks
 		limit := 0
 		for i := readerPos; i < end && i < len(c.pieces) && limit < count; i++ {
 			if c.pieces[i].Complete.Load() {

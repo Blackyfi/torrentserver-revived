@@ -55,7 +55,8 @@ func play(c *gin.Context) {
 	}
 
 	if tor.State() == state.TorrentInDB {
-		tor, err = torr.AddTorrent(spec, tor.Title, tor.Poster, tor.Data)
+		title, poster, data := tor.Meta()
+		tor, err = torr.AddTorrent(spec, title, poster, data)
 		if err != nil {
 			c.AbortWithError(http.StatusInternalServerError, err)
 			return

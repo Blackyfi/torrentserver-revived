@@ -39,13 +39,13 @@ func settings(c *gin.Context) {
 	}
 
 	if req.Action == "get" {
-		c.JSON(200, sets.BTsets)
+		c.JSON(200, sets.Current())
 		return
 	} else if req.Action == "set" {
 		// A client only sends the fields it cares about. Decoding on top of the
 		// current values keeps the rest, where a blank struct would reset them to
 		// zero (no default trackers, a 5% reader window...).
-		merged := *sets.BTsets
+		merged := *sets.Current()
 		if err := json.Unmarshal(req.Sets, &merged); err != nil {
 			c.AbortWithError(http.StatusBadRequest, err)
 			return

@@ -10,7 +10,7 @@ import (
 	"server/settings"
 	"server/torr/utils"
 	"server/web"
-) 
+)
 
 func Start(pathdb, port string, roSets, searchWA bool) {
 	settings.Path = pathdb
@@ -37,19 +37,20 @@ func Start(pathdb, port string, roSets, searchWA bool) {
 		settings.CloseDB()
 		return
 	}
-	// remove old disk caches
-	go cleanCache()
+	// Remove old disk caches. Done ahead of the API, for it not to pull files from
+	// under a torrent that was just opened.
+	cleanCache()
 	// set settings http Start web server.
 	settings.Port = port
 	web.Start()
 }
 
 func cleanCache() {
-	if !settings.BTsets.UseDisk || settings.BTsets.TorrentsSavePath == "/" || settings.BTsets.TorrentsSavePath == "" {
+	if !settings.Current().UseDisk || settings.Current().TorrentsSavePath == "/" || settings.Current().TorrentsSavePath == "" {
 		return
 	}
 
-	dirs, err := os.ReadDir(settings.BTsets.TorrentsSavePath)
+	dirs, err := os.ReadDir(settings.Current().TorrentsSavePath)
 	if err != nil {
 		return
 	}
@@ -59,7 +60,7 @@ func cleanCache() {
 		keep[t.InfoHash.HexString()] = struct{}{}
 	}
 
-	log.TLogln("Remove unused cache in dir:", settings.BTsets.TorrentsSavePath)
+	log.TLogln("Remove unused cache in dir:", settings.Current().TorrentsSavePath)
 	for _, d := range dirs {
 		if len(d.Name()) != 40 {
 			// Not a hash
@@ -70,11 +71,11 @@ func cleanCache() {
 			continue
 		}
 		// The cache of a torrent saved in the database stays, unless told otherwise.
-		if _, saved := keep[d.Name()]; saved && !settings.BTsets.RemoveCacheOnDrop {
+		if _, saved := keep[d.Name()]; saved && !settings.Current().RemoveCacheOnDrop {
 			continue
 		}
 		log.TLogln("Remove unused cache:", d.Name())
-		removeAllFiles(filepath.Join(settings.BTsets.TorrentsSavePath, d.Name()))
+		removeAllFiles(filepath.Join(settings.Current().TorrentsSavePath, d.Name()))
 	}
 }
 

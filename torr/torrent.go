@@ -79,7 +79,7 @@ func NewTorrent(spec *torrent.TorrentSpec, bt *BTServer) (*Torrent, error) {
 	if bt == nil || bt.Client() == nil {
 		return nil, errors.New("BT client not connected")
 	}
-	switch settings.BTsets.RetrackersMode {
+	switch settings.Current().RetrackersMode {
 	case 1:
 		spec.Trackers = append(spec.Trackers, [][]string{utils.GetDefTrackers()}...)
 	case 2:
@@ -333,7 +333,7 @@ func (t *Torrent) NewReader(file *torrent.File) *torrstor.Reader {
 
 func (t *Torrent) CloseReader(reader *torrstor.Reader) {
 	t.cache.Load().CloseReader(reader)
-	linger := time.Second * time.Duration(settings.BTsets.TorrentDisconnectTimeout)
+	linger := time.Second * time.Duration(settings.Current().TorrentDisconnectTimeout)
 	if reader.FileLength() <= smallFileMax && linger < smallFileLinger {
 		linger = smallFileLinger
 	}
@@ -382,6 +382,23 @@ func (t *Torrent) IsClosed() bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// Meta is the torrent's user-facing metadata.
+func (t *Torrent) Meta() (title, poster, data string) {
+	t.muTorrent.Lock()
+	defer t.muTorrent.Unlock()
+	return t.Title, t.Poster, t.Data
+}
+
+// SetDefaultTitle gives the torrent a title if it has none, after the metadata
+// came in. It competes with Status, which handlers call all the time.
+func (t *Torrent) SetDefaultTitle(title func() string) {
+	t.muTorrent.Lock()
+	defer t.muTorrent.Unlock()
+	if t.Title == "" {
+		t.Title = title()
 	}
 }
 

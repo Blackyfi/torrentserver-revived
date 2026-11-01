@@ -79,9 +79,7 @@ func torrentUpload(c *gin.Context) {
 				return
 			}
 
-			if added.Title == "" {
-				added.Title = added.Name()
-			}
+			added.SetDefaultTitle(added.Name)
 
 			if save {
 				torr.SaveTorrentToDB(added)
