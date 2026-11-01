@@ -14,7 +14,9 @@ import (
 
 func Start(pathdb, port string, roSets, searchWA bool) {
 	settings.Path = pathdb
-	settings.InitSets(roSets, searchWA)
+	if !settings.InitSets(roSets, searchWA) {
+		return
+	}
 	if roSets {
 		log.TLogln("Enabled Read-only DB mode!")
 	}
@@ -24,13 +26,16 @@ func Start(pathdb, port string, roSets, searchWA bool) {
 		port = "8090"
 	}
 	log.TLogln("Check web port", port)
-	l, err := net.Listen("tcp", ":"+port)
+	l, err := net.Listen("tcp", "127.0.0.1:"+port)
 	if l != nil {
 		l.Close()
 	}
 	if err != nil {
-		log.TLogln("Port", port, "already in use! Please set different sslport for HTTP. Abort")
-		os.Exit(1)
+		// This runs inside the app's process: exiting here would take the app with
+		// it. Whoever started the server sees it not answering.
+		log.TLogln("Port", port, "not available, server not started:", err)
+		settings.CloseDB()
+		return
 	}
 	// remove old disk caches
 	go cleanCache()
@@ -49,7 +54,10 @@ func cleanCache() {
 		return
 	}
 
-	torrs := settings.ListTorrent()
+	keep := make(map[string]struct{})
+	for _, t := range settings.ListTorrent() {
+		keep[t.InfoHash.HexString()] = struct{}{}
+	}
 
 	log.TLogln("Remove unused cache in dir:", settings.BTsets.TorrentsSavePath)
 	for _, d := range dirs {
@@ -58,20 +66,15 @@ func cleanCache() {
 			continue
 		}
 
-		if !settings.BTsets.RemoveCacheOnDrop {
-			for _, t := range torrs {
-				if d.IsDir() && d.Name() != t.InfoHash.HexString() {
-					log.TLogln("Remove unused cache:", d.Name())
-					removeAllFiles(filepath.Join(settings.BTsets.TorrentsSavePath, d.Name()))
-					break
-				}
-			}
-		} else {
-			if d.IsDir() {
-				log.TLogln("Remove unused cache:", d.Name())
-				removeAllFiles(filepath.Join(settings.BTsets.TorrentsSavePath, d.Name()))
-			}
+		if !d.IsDir() {
+			continue
 		}
+		// The cache of a torrent saved in the database stays, unless told otherwise.
+		if _, saved := keep[d.Name()]; saved && !settings.BTsets.RemoveCacheOnDrop {
+			continue
+		}
+		log.TLogln("Remove unused cache:", d.Name())
+		removeAllFiles(filepath.Join(settings.BTsets.TorrentsSavePath, d.Name()))
 	}
 }
 

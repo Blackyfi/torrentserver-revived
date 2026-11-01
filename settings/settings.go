@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"os"
 	"path/filepath"
 
 	"server/log"
@@ -19,18 +18,23 @@ var (
 	TorAddr  string
 )
 
-func InitSets(readOnly, searchWA bool) {
+// InitSets opens the database. False means it couldn't, which is for the caller
+// to deal with: this code runs in the app's process, so no exiting from here.
+func InitSets(readOnly, searchWA bool) bool {
 	ReadOnly = readOnly
 	SearchWA = searchWA
 	tdb = NewTDB()
 	if tdb == nil {
 		log.TLogln("Error open db:", filepath.Join(Path, "config.db"))
-		os.Exit(1)
+		return false
 	}
 	loadBTSets()
 	Migrate()
+	return true
 }
 
 func CloseDB() {
-	tdb.CloseDB()
+	if tdb != nil {
+		tdb.CloseDB()
+	}
 }
