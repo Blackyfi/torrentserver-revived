@@ -346,6 +346,22 @@ func (c *Cache) isIdInFileBE(ranges []Range, id int) bool {
 	return false
 }
 
+// readersWaiting tells whether a reader in use still lacks data up to its file's end.
+func (c *Cache) readersWaiting() bool {
+	for _, r := range c.readerList() {
+		if !r.isUse.Load() {
+			continue
+		}
+		last := r.getPieceNum(r.FileLength() - 1)
+		for i := r.getReaderPiece(); i <= last && i < len(c.pieces); i++ {
+			if !c.pieces[i].Complete.Load() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // piecePrio stands for the library's priority, whose type isn't exported and so
 // can't be kept in a map. Ordered like it, from nothing to most urgent.
 type piecePrio int
@@ -387,7 +403,10 @@ func (c *Cache) updatePriorities(tor *torrent.Torrent, ranges []Range) {
 	prefetch := c.prefetch
 	c.muPrio.Unlock()
 
-	if prefetch.Start >= 0 {
+	// Requests already queued on a connection get served whatever comes later, so
+	// the next file's pieces would get in the way of the one being waited on. Open
+	// the window once what's being read has all come in.
+	if prefetch.Start >= 0 && !c.readersWaiting() {
 		for i := prefetch.Start; i <= prefetch.End && i < len(c.pieces); i++ {
 			if !c.pieces[i].Complete.Load() {
 				want[i] = prioNormal

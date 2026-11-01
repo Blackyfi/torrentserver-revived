@@ -60,6 +60,8 @@ func (p *Piece) ReadAt(b []byte, off int64) (n int, err error) {
 func (p *Piece) MarkComplete() error {
 	p.unverified.Store(false)
 	p.Complete.Store(true)
+	// May be what the prefetch window was waiting for.
+	p.cache.signal()
 	return nil
 }
 
