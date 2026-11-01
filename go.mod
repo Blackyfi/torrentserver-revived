@@ -1,6 +1,6 @@
 module server
 
-go 1.20
+go 1.21
 
 replace github.com/anacrolix/torrent v1.53.3 => github.com/tsynik/torrent v1.2.13
 
