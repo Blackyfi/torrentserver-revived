@@ -1,0 +1,14 @@
+# Keep pinned CI actions current. The cooldown skips releases younger than a
+# week, so a freshly hijacked tag is not pulled in before anyone notices.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns:
+          - "*"
